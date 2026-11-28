@@ -26,12 +26,8 @@ Error Collection/
 ├── rlc_monitor/
 │   ├── rlc_wrapper.py        the wrapper that CMake puts in front of RLC
 │   └── run_experiment.py     launcher: preflight, start, check
-├── nsr_changes/
-│   ├── CMakeLists.txt        the NSR CMakeLists.txt with optional monitoring
-│   ├── AGENTS.md             the NSR AGENTS.md with one new rule
-│   └── nsr_changes.patch     unified diff of both files against the current NSR
 └── tests/
-    ├── fixtures/nsr_original/  copy of the current NSR build files and Kuhn Poker example
+    ├── fixtures/nsr_original/  copy of the original NSR build files and Kuhn Poker example
     ├── unit/                   unit tests (run on macOS and Linux)
     └── integration/
         └── run_integration.py  integration tests (Linux x86_64 only)
@@ -283,11 +279,10 @@ that coverage.
 
 Prerequisites on the server:
 
-1. `nsr_changes` applied to the NSR (see below). AGENTS.md tells the agent to copy the CMake
-   files from the latest NSR on the GitHub `main` branch, so the changes must be published
-   there before the agent runs; otherwise the agent gets the original CMakeLists.txt, the
-   monitor stays off, and the check fails. The local NSR passed with `--nsr` is used only for
-   the preflight.
+1. The monitor changes in the NSR (see below). AGENTS.md tells the agent to copy the CMake
+   files from the latest NSR on the GitHub `main` branch, where the changes are published;
+   without them the agent would get the original CMakeLists.txt, the monitor would stay off,
+   and the check would fail. The local NSR passed with `--nsr` is used only for the preflight.
 2. The Conda environment from `environment.yml`, activated (every subcommand requires
    `CONDA_PREFIX`).
 3. An existing log directory and a workspace root. If the agent runs in a sandbox that only
@@ -325,20 +320,25 @@ python3 rlc_monitor/run_experiment.py check experiment_001 --log-dir /path/to/lo
 ## Verifying on Linux
 
 Copy the whole `Error Collection` directory to the server (`.gitignore` lists what can be left
-out), then, from that directory:
+out). The integration tests also need the current NSR, for example `Non-Specific Repository/`
+in a clone of the project repository. Then, from the `Error Collection` directory:
 
 ```bash
 conda activate rulebook_linux
 python3 -m unittest discover -s tests/unit -v
-python3 tests/integration/run_integration.py
+python3 tests/integration/run_integration.py --nsr "/path/to/Non-Specific Repository"
 ```
 
 The unit tests (48 tests, about 10 s) use a fake compiler and run on any POSIX system; they were
 run on macOS with Python 3.12 and 3.9. The integration tests need native Linux x86_64 and the
-activated environment; elsewhere they print why and exit with status 77 (skipped). They use
-only `tests/fixtures/nsr_original/` and `nsr_changes/`, work in a new temporary directory and
-take roughly 10 to 20 minutes. Exit status: 0 if all passed, 1 if any failed. `--only 4 7`
-runs selected tests; `--keep` keeps the temporary directory for inspection.
+activated environment; elsewhere they print why and exit with status 77 (skipped). They read
+`CMakeLists.txt` and `AGENTS.md` from the current NSR: the directory given with `--nsr`, else
+the one in the environment variable `RULEBOOK_NSR_DIR`, else
+`rulebook_project/Non-Specific Repository` in the directory that contains `Error Collection`.
+All other inputs come from `tests/fixtures/nsr_original/`, whose `CMakeLists.txt` is also the
+baseline of test 2. The tests work in a new temporary directory and take roughly 10 to 20
+minutes. Exit status: 0 if all passed, 1 if any failed. `--only 4 7` runs selected tests;
+`--keep` keeps the temporary directory for inspection.
 
 | Test | What it verifies |
 |---|---|
@@ -368,30 +368,21 @@ Notes:
   during the build.
 - The tests may append entries to `/tmp/rlc_monitor_errors_<uid>.log`; at the end they remove
   them again if every new entry belongs to the test run.
+- The tests combine the NSR's two files with the fixture's other files. If the NSR changes on
+  `main` for reasons other than the monitor, test 2 reports the difference and other tests may
+  fail too: the fixture is then out of date, which does not by itself mean that the monitor is
+  broken.
 
-## Applying `nsr_changes` to the NSR
+## Monitor changes in the NSR
 
-The patch paths are relative to the NSR root (`a/CMakeLists.txt`, `a/AGENTS.md`). From the NSR
-directory:
-
-```bash
-patch -p1 --dry-run < "/path/to/Error Collection/nsr_changes/nsr_changes.patch"
-patch -p1 < "/path/to/Error Collection/nsr_changes/nsr_changes.patch"
-```
-
-If the NSR is a subdirectory of a git repository (as `Non-Specific Repository/` in the project
-repository), `git apply` run inside that subdirectory skips every file and still exits with
-status 0. Run it from the repository root instead:
-
-```bash
-git apply --check --directory="Non-Specific Repository" "/path/to/Error Collection/nsr_changes/nsr_changes.patch"
-git apply --directory="Non-Specific Repository" "/path/to/Error Collection/nsr_changes/nsr_changes.patch"
-```
-
-Copying `nsr_changes/CMakeLists.txt` and `nsr_changes/AGENTS.md` over the NSR files gives the
-same result. `cmake/rulebook_game.cmake`, `environment.yml` and `examples/` are not changed.
-Agents always fetch the latest NSR from the GitHub `main` branch, so the updated NSR takes
-effect for experiments once it is published there.
+The monitor relies on two files of the NSR, both on the GitHub `main` branch of the project
+repository: `CMakeLists.txt` (the `RULEBOOK_RLC` handling and the optional monitoring described
+above) and `AGENTS.md` (one new rule: run the Rulebook compiler only through the CMake build
+and CTest commands, or through `rlc-action` and `rlc-random` with
+`--rlc build_cmake/rlc-with-clang`, never `rlc` directly). `cmake/rulebook_game.cmake`,
+`environment.yml` and `examples/` are not changed. Agents always fetch the latest NSR from the
+GitHub `main` branch, so experiments use these files; the integration tests read the same two
+files from a local NSR (see above).
 
 ## Boundaries and known limitations
 
@@ -438,4 +429,4 @@ Copied on 2026-11-27 at 14:36:03 UTC from `Non-Specific Repository/` of the proj
 `CMakeLists.txt`, `cmake/rulebook_game.cmake`, `environment.yml` and `examples/kuhn_poker/`
 (without `.DS_Store`). The repository HEAD was `0f43e16fce516cd8dbc3ae1a4263ebdb0f7a43e4`; the
 last commit that changed the NSR was `6a810aa7dea26c30fc54590a54e60d8d1bed0cce`; the NSR had no
-uncommitted changes. `nsr_changes.patch` is a diff against the same files.
+uncommitted changes. This is the NSR before the monitor changes.

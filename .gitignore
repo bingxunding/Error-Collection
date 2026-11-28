@@ -1,0 +1,16 @@
+# Monitor logs and experiment workspaces created while trying things out locally
+logs/
+workspaces/
+*.log
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# macOS Finder metadata
+.DS_Store
+
+# Temporary build directories
+build_cmake/
+build/
+tmp/

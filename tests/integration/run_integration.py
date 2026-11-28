@@ -4,12 +4,16 @@
 Run from the Error Collection directory, with the Conda environment created
 from environment.yml activated:
 
-    python3 tests/integration/run_integration.py              # all tests
-    python3 tests/integration/run_integration.py --only 4 7   # selected tests
-    python3 tests/integration/run_integration.py --keep       # keep temporary files
+    python3 tests/integration/run_integration.py --nsr "$NSR"
+    python3 tests/integration/run_integration.py --nsr "$NSR" --only 4 7
+    python3 tests/integration/run_integration.py --nsr "$NSR" --keep
 
-The tests use only tests/fixtures/nsr_original/ and nsr_changes/ and work in a
-new temporary directory, which is removed at the end unless --keep is given.
+The current Non-Specific Repository is selected by --nsr, RULEBOOK_NSR_DIR,
+or the default sibling rulebook_project/Non-Specific Repository directory
+(in that order). CMakeLists.txt and AGENTS.md are read from this repository.
+The original fixture in tests/fixtures/nsr_original/ remains the baseline
+and supplies the other test inputs. All test project modifications take
+place in a new temporary directory, removed unless --keep is given.
 
 Exit status: 0 if every selected test passed, 1 if any failed, 2 for usage
 errors, 77 if the tests were skipped (not Linux x86_64, or no Conda environment).
@@ -37,7 +41,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EC_DIR = os.path.dirname(os.path.dirname(HERE))
 MONITOR_DIR = os.path.join(EC_DIR, "rlc_monitor")
 FIXTURE_NSR = os.path.join(EC_DIR, "tests", "fixtures", "nsr_original")
-NSR_CHANGES = os.path.join(EC_DIR, "nsr_changes")
+DEFAULT_NSR_DIR = os.path.join(os.path.dirname(EC_DIR), "rulebook_project",
+                               "Non-Specific Repository")
 WRAPPER = os.path.join(MONITOR_DIR, "rlc_wrapper.py")
 LAUNCHER = os.path.join(MONITOR_DIR, "run_experiment.py")
 
@@ -85,8 +90,9 @@ class Checks:
 class Session:
     """Paths and tools shared by the tests."""
 
-    def __init__(self, root):
+    def __init__(self, root, nsr_dir):
         self.root = root
+        self.nsr_dir = nsr_dir
         self.prefix = os.environ["CONDA_PREFIX"]
         self.real_rlc = os.path.join(self.prefix, "bin", "rlc")
         self.cmake = shutil.which("cmake")
@@ -184,11 +190,11 @@ def monitored_environment(log_dir, experiment_id=EXPERIMENT_ID, **extra):
     return environment
 
 
-def make_project(directory, cmakelists="modified", traces=1):
-    """The Kuhn Poker example as a generated project, with the original or modified CMakeLists.txt."""
+def make_project(session, directory, cmakelists="modified", traces=1):
+    """The Kuhn Poker fixture, with the original or current NSR CMakeLists.txt."""
     run_experiment.assemble_example_project(FIXTURE_NSR, directory)
     if cmakelists == "modified":
-        shutil.copyfile(os.path.join(NSR_CHANGES, "CMakeLists.txt"),
+        shutil.copyfile(os.path.join(session.nsr_dir, "CMakeLists.txt"),
                         os.path.join(directory, "CMakeLists.txt"))
     trace_dir = os.path.join(directory, "traces")
     for number in range(2, traces + 1):
@@ -198,11 +204,11 @@ def make_project(directory, cmakelists="modified", traces=1):
     return directory
 
 
-def make_nsr(directory):
-    """A copy of the NSR with nsr_changes applied, as the launcher expects it."""
+def make_nsr(session, directory):
+    """A temporary fixture NSR with the current NSR's two integrated files."""
     shutil.copytree(FIXTURE_NSR, directory)
     for name in ("CMakeLists.txt", "AGENTS.md"):
-        shutil.copyfile(os.path.join(NSR_CHANGES, name), os.path.join(directory, name))
+        shutil.copyfile(os.path.join(session.nsr_dir, name), os.path.join(directory, name))
     return directory
 
 
@@ -357,7 +363,7 @@ def test_transparency(session):
     """
     checks = Checks()
     base = session.new_dir("transparency")
-    project = make_project(os.path.join(base, "project"))
+    project = make_project(session, os.path.join(base, "project"))
     logs = make_logs(base)
     build_dir = os.path.join(project, "build_cmake")
     environment = monitored_environment(logs)
@@ -422,10 +428,10 @@ def test_disabled_monitor_leaves_build_unchanged(session):
     """With the monitor disabled, the build files match those of the original CMakeLists.txt."""
     checks = Checks()
     base = session.new_dir("disabled")
-    project = make_project(os.path.join(base, "project"), cmakelists="original")
+    project = make_project(session, os.path.join(base, "project"), cmakelists="original")
     logs = make_logs(base)
     original = os.path.join(FIXTURE_NSR, "CMakeLists.txt")
-    modified = os.path.join(NSR_CHANGES, "CMakeLists.txt")
+    modified = os.path.join(session.nsr_dir, "CMakeLists.txt")
     variants = (
         ("no monitor variables", "build_cmake", clean_environment(), []),
         ("-DRLC_MONITOR_ENABLED=OFF with monitor variables set", "build_off",
@@ -472,7 +478,7 @@ def test_configuration_rules(session):
     """Every row of the RULEBOOK_RLC table (3.1 A) and the monitor table (3.1 B)."""
     checks = Checks()
     base = session.new_dir("configuration")
-    project = make_project(os.path.join(base, "project"))
+    project = make_project(session, os.path.join(base, "project"))
     logs = make_logs(base)
     monitor = {"RLC_MONITOR_WRAPPER": WRAPPER, "RLC_MONITOR_LOG_DIR": logs}
     builds = iter(range(1, 1000))
@@ -618,7 +624,7 @@ def shared_monitored_project(session):
     """Configure the monitored Kuhn Poker project (two traces) and run verify_all once."""
     if session.monitored is None:
         base = session.new_dir("monitored")
-        project = make_project(os.path.join(base, "project"), traces=2)
+        project = make_project(session, os.path.join(base, "project"), traces=2)
         logs = make_logs(base)
         environment = monitored_environment(logs)
         build_dir = os.path.join(project, "build_cmake")
@@ -740,7 +746,7 @@ def test_broken_source(session):
     """A broken game.rl: the failure is recorded completely and its snapshot reproduces it."""
     checks = Checks()
     base = session.new_dir("broken")
-    project = make_project(os.path.join(base, "project"))
+    project = make_project(session, os.path.join(base, "project"))
     logs = make_logs(base)
     environment = monitored_environment(logs)
     build_dir = os.path.join(project, "build_cmake")
@@ -812,7 +818,7 @@ def test_interrupted_build(session):
         outcome = None
         for attempt_number in range(1, 4):
             base = session.new_dir("interrupt-%s-%d" % (signal_name, attempt_number))
-            project = make_project(os.path.join(base, "project"))
+            project = make_project(session, os.path.join(base, "project"))
             logs = make_logs(base)
             environment = monitored_environment(logs)
             build_dir = os.path.join(project, "build_cmake")
@@ -863,7 +869,7 @@ def test_unwritable_log_dir_during_build(session):
     """An unwritable log directory does not change the build; the fallback log has entries; check fails."""
     checks = Checks()
     base = session.new_dir("unwritable")
-    nsr = make_nsr(os.path.join(base, "nsr"))
+    nsr = make_nsr(session, os.path.join(base, "nsr"))
     logs = os.path.join(base, "logs")
     workspaces = os.path.join(base, "workspaces")
     os.mkdir(logs)
@@ -907,7 +913,7 @@ def test_preflight(session):
     """preflight passes without --rlc and with --rlc to the same compiler; fails for a missing one."""
     checks = Checks()
     base = session.new_dir("preflight")
-    nsr = make_nsr(os.path.join(base, "nsr"))
+    nsr = make_nsr(session, os.path.join(base, "nsr"))
     logs = os.path.join(base, "logs")
     os.mkdir(logs)
 
@@ -942,7 +948,7 @@ def test_end_to_end(session):
     """start, then configure and verify_all with the printed environment, then check passes."""
     checks = Checks()
     base = session.new_dir("end-to-end")
-    nsr = make_nsr(os.path.join(base, "nsr"))
+    nsr = make_nsr(session, os.path.join(base, "nsr"))
     logs = os.path.join(base, "logs")
     workspaces = os.path.join(base, "workspaces")
     os.mkdir(logs)
@@ -1052,6 +1058,26 @@ def environment_problems():
     return problems
 
 
+def nsr_input_problems(nsr_dir):
+    """Check the external NSR and the original regression fixture before running tests."""
+    problems = []
+    if not os.path.isdir(nsr_dir):
+        problems.append("current NSR directory not found: %s (use --nsr or RULEBOOK_NSR_DIR)"
+                        % nsr_dir)
+    else:
+        for name in ("CMakeLists.txt", "AGENTS.md"):
+            path = os.path.join(nsr_dir, name)
+            if not os.path.isfile(path) or not os.access(path, os.R_OK):
+                problems.append("current NSR file missing or unreadable: %s" % path)
+    if not os.path.isdir(FIXTURE_NSR):
+        problems.append("original test fixture directory not found: %s" % FIXTURE_NSR)
+    else:
+        path = os.path.join(FIXTURE_NSR, "CMakeLists.txt")
+        if not os.path.isfile(path) or not os.access(path, os.R_OK):
+            problems.append("original test fixture file missing or unreadable: %s" % path)
+    return problems
+
+
 def restore_fallback_log(path, existed, start, owned_root):
     """Remove this run's fallback log entries if nothing else was appended meanwhile."""
     try:
@@ -1081,20 +1107,25 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="RLC monitor integration tests (Linux x86_64).")
     parser.add_argument("--only", type=int, nargs="+", metavar="N", help="run only these tests")
     parser.add_argument("--keep", action="store_true", help="keep the temporary directory")
+    parser.add_argument("--nsr", metavar="PATH",
+                        help="current Non-Specific Repository directory "
+                             "(overrides RULEBOOK_NSR_DIR and the default sibling path)")
     arguments = parser.parse_args(argv)
+    nsr_dir = os.path.realpath(os.path.expanduser(
+        arguments.nsr or os.environ.get("RULEBOOK_NSR_DIR") or DEFAULT_NSR_DIR))
 
     reason = skip_reason()
     if reason:
         say("SKIPPED: %s." % reason)
         return SKIP_STATUS
-    problems = environment_problems()
+    problems = environment_problems() + nsr_input_problems(nsr_dir)
     if problems:
         for problem in problems:
             say("ERROR: %s" % problem)
         return 1
 
     root = tempfile.mkdtemp(prefix="rlc_monitor_integration_")
-    session = Session(root)
+    session = Session(root, nsr_dir)
     fallback_path = rlc_wrapper.fallback_error_log_path()
     fallback_existed = os.path.exists(fallback_path)
     fallback_start = run_experiment.file_size(fallback_path)
@@ -1105,6 +1136,8 @@ def main(argv=None):
     say("  CMake:        %s" % run([session.cmake, "--version"]).stdout.decode().splitlines()[0])
     say("  RLC:          %s (%s)" % (session.real_rlc, version[:120] or "?"))
     say("  user id:      %d%s" % (os.geteuid(), " (root)" if os.geteuid() == 0 else ""))
+    say("  NSR:          %s" % session.nsr_dir)
+    say("  fixture:      %s" % FIXTURE_NSR)
     say("  temporary:    %s" % root)
 
     results = []
